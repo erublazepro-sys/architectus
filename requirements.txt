@@ -1,0 +1,17 @@
+# Основные зависимости Architectus (режим музыки и переводчик через интернет убраны)
+certifi
+flatbuffers
+numpy
+onnxruntime
+packaging
+piper-tts
+protobuf
+PyAudioWPatch
+PyQt6
+PyQt6-Qt6
+PyQt6_sip
+faster-whisper
+
+# Необязательные (программа работает и без них):
+# Pillow    - WebP-стикеры для Telegram
+# trimesh   - 3D-форматы .dae и .3mf

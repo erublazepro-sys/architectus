@@ -1,0 +1,22 @@
+=== Offline translator / Офлайн-переводчик ===
+Status: the modules translator_offline.py and setup_translator.py are in the repository, but they are NOT connected
+to the program in this build (translator mode is disabled). Everything below applies only if you connect and ship them.
+
+Translation models: OPUS-MT (opus-mt-ru-en, en-ru, ru-uk, uk-ru, en-uk, uk-en)
+  Author: Language Technology Research Group at the University of Helsinki (Helsinki-NLP)
+  Source: https://huggingface.co/Helsinki-NLP  and  https://github.com/Helsinki-NLP/Opus-MT
+  License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Some model cards state Apache-2.0
+           (https://www.apache.org/licenses/LICENSE-2.0). Check the model card of each model you ship.
+  Changes: converted to the CTranslate2 format and quantized to int8.
+  Citation: J. Tiedemann, S. Thottingal, "OPUS-MT - Building open translation services for the World", EAMT 2020.
+
+Speech recognition model: Whisper (OpenAI, MIT), CTranslate2 conversion by SYSTRAN (MIT).
+
+Libraries used at run time: faster-whisper (MIT), CTranslate2 (MIT), SentencePiece (Apache-2.0), NumPy (BSD-3-Clause),
+PyAudioWPatch (MIT), ONNX Runtime (MIT), Silero VAD (MIT), tokenizers and huggingface_hub (Apache-2.0),
+PyAV (BSD-3-Clause; its binary packages include FFmpeg libraries under LGPL/GPL).
+
+Libraries used only by the developer to prepare the models (setup_translator.py; NOT shipped with the program):
+torch (BSD-3-Clause), transformers (Apache-2.0).
+
+The full license texts of these components must be shipped with the build.

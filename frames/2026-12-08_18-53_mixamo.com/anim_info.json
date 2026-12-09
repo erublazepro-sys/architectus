@@ -1,0 +1,7 @@
+{
+  "frames": 50,
+  "frame_step": 1,
+  "root_motion": true,
+  "travel_per_frame": 0.010206102944279937,
+  "px_per_m": 263.73045522924986
+}

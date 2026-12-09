@@ -1,0 +1,12 @@
+﻿__pycache__/
+_sprite_cache/
+*.log
+*_log.txt
+pet_debug.txt
+pet_error.txt
+pet_config.json
+sticker_state.json
+python/
+whisper/
+ffmpeg.exe
+library/library_ru.db

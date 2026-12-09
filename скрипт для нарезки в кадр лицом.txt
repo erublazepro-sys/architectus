@@ -1,0 +1,368 @@
+"""
+УНИВЕРСАЛЬНЫЙ рендер открытой в Blender анимации в PNG-кадры для питомца.
+Версия с выбором ракурса: по умолчанию персонаж смотрит ЛИЦОМ В КАДР.
+
+Кадры сохраняются НЕ в pet_app, а в папку «нарезка» на Рабочем столе:
+  Рабочий стол/нарезка/<имя>/frame_0001.png ... + anim_info.json
+Каждый запуск — новая подпапка, старые нарезки никогда не затираются.
+
+КАК ПОЛЬЗОВАТЬСЯ:
+  1. В Blender: File -> New -> General, удали кубик.
+  2. File -> Import -> FBX -> выбери анимацию (например, с Mixamo).
+  3. Вкладка Scripting -> New -> вставь этот скрипт.
+  4. (Необязательно) впиши ниже NAME и выбери VIEW.
+  5. Нажми Run Script (кнопка ▶).
+
+Сцену скрипт НЕ портит: свою камеру и свет он после рендера удаляет,
+настройки рендера возвращает как было.
+"""
+
+import json
+import math
+import os
+import statistics
+import time
+
+import bpy
+from mathutils import Vector
+
+# ============================================================================
+# НАСТРОЙКИ
+# ============================================================================
+NAME = ""           # имя папки с нарезкой; пусто — по дате и времени
+OUT_FOLDER = "нарезка"
+DESKTOP = ""        # путь к Рабочему столу вручную, если автопоиск не найдёт
+
+# Ракурс камеры:
+#   "front" — персонаж смотрит лицом в кадр (на камеру)  <-- по умолчанию
+#   "left"  — сбоку, персонаж смотрит влево
+#   "right" — сбоку, персонаж смотрит вправо
+VIEW = "front"
+
+SIZE = 512
+FRAME_STEP = 1
+PADDING = 1.12
+SKIP_LAST = False
+# ============================================================================
+
+
+def find_desktop():
+    if DESKTOP and os.path.isdir(DESKTOP):
+        return DESKTOP
+    home = os.path.expanduser("~")
+    candidates = []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0010, None, 0, buf) == 0:
+            candidates.append(buf.value)
+    except Exception:
+        pass
+    for env in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        val = os.environ.get(env)
+        if val:
+            candidates += [os.path.join(val, "Desktop"), os.path.join(val, "Рабочий стол")]
+    candidates += [os.path.join(home, "Desktop"), os.path.join(home, "Рабочий стол")]
+    for c in candidates:
+        if c and os.path.isdir(c):
+            return c
+    raise RuntimeError("Не нашёл Рабочий стол. Впиши путь в DESKTOP в начале скрипта.")
+
+
+def safe_name(text):
+    bad = '<>:"/\\|?*'
+    text = "".join("_" if (ch in bad or ord(ch) < 32) else ch for ch in text).strip(" .")
+    return text[:60] or "anim"
+
+
+def make_out_dir(action):
+    root = os.path.join(find_desktop(), OUT_FOLDER)
+    os.makedirs(root, exist_ok=True)
+    if NAME.strip():
+        base = safe_name(NAME.strip())
+    else:
+        act = action.name.replace("|", "_")
+        base = time.strftime("%Y-%m-%d_%H-%M") + "_" + safe_name(act)
+    path = os.path.join(root, base)
+    n = 2
+    while os.path.exists(path):
+        path = os.path.join(root, f"{base}_{n}")
+        n += 1
+    os.makedirs(path)
+    return path
+
+
+def find_animated():
+    selected = [
+        o for o in bpy.context.selected_objects
+        if o.type == "ARMATURE" and o.animation_data and o.animation_data.action
+    ]
+    if selected:
+        return selected[0], selected[0].animation_data.action
+    animated = [
+        o for o in bpy.context.scene.objects
+        if o.type == "ARMATURE" and o.animation_data and o.animation_data.action
+    ]
+    if len(animated) > 1:
+        names = ", ".join(f"'{o.name}' ({o.animation_data.action.name})" for o in animated)
+        raise RuntimeError(
+            "В сцене несколько анимированных персонажей: " + names +
+            ". Удали лишних (старую анимацию) или выдели нужного и запусти снова."
+        )
+    candidates = list(bpy.context.selected_objects) + list(bpy.context.scene.objects)
+    for o in candidates:
+        if o.type == "ARMATURE" and o.animation_data and o.animation_data.action:
+            return o, o.animation_data.action
+    for o in candidates:
+        if o.animation_data and o.animation_data.action:
+            return o, o.animation_data.action
+    return None, None
+
+
+def character_meshes(armature):
+    scene = bpy.context.scene
+    result = []
+    for o in scene.objects:
+        if o.type != "MESH" or o.hide_render:
+            continue
+        if armature is not None:
+            linked = o.parent == armature or any(
+                m.type == "ARMATURE" and m.object == armature for m in o.modifiers
+            )
+            if not linked:
+                continue
+        result.append(o)
+    if not result:
+        result = [o for o in scene.objects if o.type == "MESH" and not o.hide_render]
+    return result
+
+
+def grow(mn, mx, p):
+    mn.x, mn.y, mn.z = min(mn.x, p.x), min(mn.y, p.y), min(mn.z, p.z)
+    mx.x, mx.y, mx.z = max(mx.x, p.x), max(mx.y, p.y), max(mx.z, p.z)
+
+
+def root_bone(armature):
+    if armature is None:
+        return None
+    for pb in armature.pose.bones:
+        if pb.name.lower().endswith("hips"):
+            return pb
+    for pb in armature.pose.bones:
+        if pb.parent is None:
+            return pb
+    return None
+
+
+def root_y(scene, armature, bone, f):
+    scene.frame_set(f)
+    return (armature.matrix_world @ bone.head).y
+
+
+def world_bounds(scene, meshes, armature, frames, offset):
+    mn = Vector((1e9, 1e9, 1e9))
+    mx = Vector((-1e9, -1e9, -1e9))
+    found = False
+    heights = []
+    for f in frames:
+        scene.frame_set(f)
+        shift = Vector((0.0, offset(f), 0.0))
+        fz_min, fz_max = 1e9, -1e9
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        for o in meshes:
+            oe = o.evaluated_get(depsgraph)
+            try:
+                mesh = oe.to_mesh()
+            except RuntimeError:
+                continue
+            mw = oe.matrix_world
+            verts = mesh.vertices
+            step = 7 if len(verts) > 3000 else 1
+            for i in range(0, len(verts), step):
+                p = mw @ verts[i].co
+                grow(mn, mx, p - shift)
+                fz_min = min(fz_min, p.z)
+                fz_max = max(fz_max, p.z)
+                found = True
+            oe.to_mesh_clear()
+        if fz_max > fz_min:
+            heights.append(fz_max - fz_min)
+        if not found and armature is not None:
+            for pb in armature.pose.bones:
+                grow(mn, mx, armature.matrix_world @ pb.head - shift)
+                grow(mn, mx, armature.matrix_world @ pb.tail - shift)
+                found = True
+    if not found:
+        raise RuntimeError("Не удалось найти персонажа в сцене")
+    height = statistics.median(heights) if heights else (mx.z - mn.z)
+    return mn, mx, height
+
+
+def set_engine(scene):
+    for engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+        try:
+            scene.render.engine = engine
+            return engine
+        except TypeError:
+            continue
+    return scene.render.engine
+
+
+def main():
+    scene = bpy.context.scene
+    armature, action = find_animated()
+    if action is None:
+        raise RuntimeError("В сцене нет анимации. Сначала импортируй FBX с анимацией.")
+    meshes = character_meshes(armature)
+
+    f_start, f_end = (int(round(x)) for x in action.frame_range)
+    frames = list(range(f_start, f_end + (0 if SKIP_LAST else 1), FRAME_STEP))
+
+    r = scene.render
+    saved = {
+        "camera": scene.camera,
+        "frame": scene.frame_current,
+        "engine": r.engine,
+        "res_x": r.resolution_x,
+        "res_y": r.resolution_y,
+        "res_pct": r.resolution_percentage,
+        "transparent": r.film_transparent,
+        "format": r.image_settings.file_format,
+        "color": r.image_settings.color_mode,
+        "filepath": r.filepath,
+        "view": scene.view_settings.view_transform,
+    }
+    temp_objects = []
+
+    try:
+        bone = root_bone(armature)
+        y0 = y1 = 0.0
+        if bone is not None:
+            y0 = root_y(scene, armature, bone, f_start)
+            y1 = root_y(scene, armature, bone, f_end)
+        span = max(1, f_end - f_start)
+
+        def offset(f):
+            return (y1 - y0) * (f - f_start) / span
+
+        sample = frames if len(frames) <= 60 else frames[:: max(1, len(frames) // 60)] + [frames[-1]]
+        _, _, body_h = world_bounds(scene, meshes, armature, sample[:5], lambda f: 0.0)
+        root_motion = abs(y1 - y0) > 0.3 * body_h
+        if not root_motion:
+            y1 = y0
+
+        mn, mx, body_h = world_bounds(scene, meshes, armature, sample, offset)
+        center = (mn + mx) / 2.0
+        height = mx.z - mn.z
+
+        front = VIEW == "front"
+        # Что видно по горизонтали: спереди — ось X, сбоку — ось Y.
+        width = (mx.x - mn.x) if front else (mx.y - mn.y)
+        size = max(height, width)
+
+        # --- ортографическая камера ---
+        # Mixamo-персонаж смотрит в -Y.
+        #  front: камера стоит в -Y и смотрит в +Y -> видно лицо.
+        #  left/right: камера сбоку по оси X.
+        cam_data = bpy.data.cameras.new("PetCam")
+        cam_data.type = "ORTHO"
+        cam_data.ortho_scale = size * PADDING
+        cam = bpy.data.objects.new("PetCam", cam_data)
+        scene.collection.objects.link(cam)
+        temp_objects.append(cam)
+        dist = size * 4 + 1.0
+        if front:
+            cam_base_y = center.y - dist
+            cam.location = (center.x, cam_base_y, center.z)
+            cam.rotation_euler = (math.radians(90), 0.0, 0.0)
+        else:
+            side = 1.0 if VIEW == "left" else -1.0
+            cam_base_y = center.y
+            cam.location = (center.x + dist * side, cam_base_y, center.z)
+            cam.rotation_euler = (math.radians(90), 0.0, math.radians(90 * side))
+        cam_data.clip_end = dist * 3
+        scene.camera = cam
+
+        # --- свет ---
+        # Для вида спереди основной свет светит со стороны камеры (-Y).
+        if front:
+            lights = (("PetKey", 3.0, (60, 0, 20)), ("PetFill", 1.2, (60, 0, -30)))
+        else:
+            lights = (("PetKey", 3.0, (50, 0, 60)), ("PetFill", 1.2, (60, 0, -120)))
+        for name, energy, rot in lights:
+            ld = bpy.data.lights.new(name, "SUN")
+            ld.energy = energy
+            lo = bpy.data.objects.new(name, ld)
+            lo.rotation_euler = tuple(math.radians(a) for a in rot)
+            scene.collection.objects.link(lo)
+            temp_objects.append(lo)
+
+        engine = set_engine(scene)
+        r.resolution_x = SIZE
+        r.resolution_y = SIZE
+        r.resolution_percentage = 100
+        r.film_transparent = True
+        r.image_settings.file_format = "PNG"
+        r.image_settings.color_mode = "RGBA"
+        try:
+            scene.view_settings.view_transform = "Standard"
+        except TypeError:
+            pass
+
+        out_dir = make_out_dir(action)
+
+        print(f"[pet] анимация '{action.name}': кадры {f_start}..{f_end}, "
+              f"ракурс {VIEW}, движок {engine}, вывод -> {out_dir}")
+        if root_motion:
+            print(f"[pet] персонаж идёт вперёд в анимации -> камера едет за ним "
+                  f"(путь {abs(y1 - y0):.2f} м при росте {body_h:.2f} м)")
+        for n, f in enumerate(frames, start=1):
+            scene.frame_set(f)
+            cam.location.y = cam_base_y + offset(f)
+            r.filepath = os.path.join(out_dir, f"frame_{n:04d}.png")
+            bpy.ops.render.render(write_still=True)
+            print(f"[pet] {n}/{len(frames)}")
+
+        info_path = os.path.join(out_dir, "anim_info.json")
+        info = {
+            "frames": len(frames),
+            "frame_step": FRAME_STEP,
+            "view": VIEW,
+            "root_motion": root_motion,
+            "travel_per_frame": (abs(y1 - y0) / span * FRAME_STEP / body_h) if root_motion else 0.0,
+            "px_per_m": SIZE / cam_data.ortho_scale,
+        }
+        with open(info_path, "w", encoding="utf-8") as fh:
+            json.dump(info, fh, indent=2)
+        print(f"[pet] ГОТОВО: {len(frames)} кадров в {out_dir} "
+              f"(px_per_m = {info['px_per_m']:.1f})")
+
+    finally:
+        for o in temp_objects:
+            data = o.data
+            bpy.data.objects.remove(o, do_unlink=True)
+            if isinstance(data, bpy.types.Camera):
+                bpy.data.cameras.remove(data)
+            elif isinstance(data, bpy.types.Light):
+                bpy.data.lights.remove(data)
+        scene.camera = saved["camera"]
+        try:
+            r.engine = saved["engine"]
+        except TypeError:
+            pass
+        r.resolution_x = saved["res_x"]
+        r.resolution_y = saved["res_y"]
+        r.resolution_percentage = saved["res_pct"]
+        r.film_transparent = saved["transparent"]
+        r.image_settings.file_format = saved["format"]
+        r.image_settings.color_mode = saved["color"]
+        r.filepath = saved["filepath"]
+        try:
+            scene.view_settings.view_transform = saved["view"]
+        except TypeError:
+            pass
+        scene.frame_set(saved["frame"])
+
+
+main()

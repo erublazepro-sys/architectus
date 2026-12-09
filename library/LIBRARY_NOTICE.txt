@@ -1,0 +1,26 @@
+ИСТОЧНИК И ЛИЦЕНЗИЯ ДАННЫХ БИБЛИОТЕКИ / DATA SOURCE AND LICENSE
+=================================================================
+
+Файл library_ru.db содержит тексты статей Википедии (ru.wikipedia.org),
+выгруженные из дампа ruwiki-20251229-cirrussearch-content.json.gz (дата дампа: 20251229).
+Тексты авторов Википедии распространяются по лицензии
+Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0),
+https://creativecommons.org/licenses/by-sa/4.0/deed.ru
+(а также по GNU Free Documentation License, где это указано у статьи).
+
+Внесённые изменения: из статей убрана разметка, текст преобразован в простой текст,
+длинные статьи сокращены, добавлено краткое описание (первая строка статьи).
+Авторы каждой статьи указаны в истории её правок на сайте Википедии; ссылка на статью
+хранится в базе и показывается в карточке («Открыть в Википедии»); страница истории —
+та же ссылка с добавлением ?action=history.
+
+Эти тексты остаются под CC BY-SA 4.0 и НЕ покрываются лицензией программы (GPL v3).
+Содержимое базы можно использовать на условиях CC BY-SA 4.0: с указанием авторства,
+ссылкой на лицензию, указанием изменений и под той же лицензией.
+
+The file library_ru.db contains text from ru.wikipedia.org (dump ruwiki-20251229-cirrussearch-content.json.gz,
+20251229), licensed under CC BY-SA 4.0 by Wikipedia contributors. Changes: markup
+removed, plain text, long articles shortened, a short description added. Authors are
+credited via the article link / page history. These texts are NOT covered by the program's GPL v3 license.
+
+Собрано: 2026-12-09 03:35
